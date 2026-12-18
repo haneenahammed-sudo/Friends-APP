@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import websocket from '@fastify/websocket';
@@ -30,7 +31,7 @@ export function buildServer() {
   return app;
 }
 
-const isMainModule = import.meta.url === `file://${process.argv[1]}`;
+const isMainModule = fileURLToPath(import.meta.url) === process.argv[1];
 if (isMainModule) {
   const app = buildServer();
   const port = Number(process.env.PORT ?? 4000);

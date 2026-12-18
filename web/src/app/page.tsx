@@ -70,6 +70,29 @@ export default function FriendsAppWeb() {
     }
   }
 
+  async function handleQuickLogin(phone: string) {
+    setStatusMsg('');
+    try {
+      await apiFetch('/auth/request-otp', {
+        method: 'POST',
+        body: JSON.stringify({ phoneNumber: phone }),
+      });
+      const res = await apiFetch<{ token: string; user: User }>('/auth/verify-otp', {
+        method: 'POST',
+        body: JSON.stringify({ phoneNumber: phone, otpCode: '123456' }),
+      });
+      setToken(res.token);
+      setUser(res.user);
+      if (res.user.role === 'SUPER_ADMIN') setActiveTab('admin');
+      else if (res.user.role === 'CUSTOMER_CARE') setActiveTab('support');
+      else if (res.user.role === 'ORGANISATION') setActiveTab('events');
+      else if (res.user.role === 'CELEBRITY') setActiveTab('celebrities');
+      else setActiveTab('friends');
+    } catch (e: any) {
+      setStatusMsg(e.message);
+    }
+  }
+
   async function handleVerifyOtp() {
     setStatusMsg('');
     try {
@@ -206,20 +229,17 @@ export default function FriendsAppWeb() {
         <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-8 shadow-2xl">
           <h1 className="text-2xl font-bold text-white">Friends App</h1>
           <p className="mt-1 text-sm text-slate-400">
-            Mobile + OTP login for Normal Users, Celebrities, Organisations, Support & Admin
+            Click any role below for instant dummy login (or use Phone + OTP below)
           </p>
 
-          <div className="mt-4 flex flex-wrap gap-2">
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
             {DEMO_ACCOUNTS.map((acc) => (
               <button
                 key={acc.phone}
-                onClick={() => {
-                  setPhoneNumber(acc.phone);
-                  setOtpSent(true);
-                }}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-700"
+                onClick={() => handleQuickLogin(acc.phone)}
+                className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-600 hover:text-white transition"
               >
-                {acc.label}
+                {acc.label} →
               </button>
             ))}
           </div>
