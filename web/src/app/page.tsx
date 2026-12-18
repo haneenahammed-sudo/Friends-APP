@@ -15,6 +15,7 @@ import {
   Plus,
   CheckCircle2,
   Ban,
+  Lock,
 } from 'lucide-react';
 
 type UserRole = 'NORMAL' | 'CELEBRITY' | 'ORGANISATION' | 'CUSTOMER_CARE' | 'SUPER_ADMIN';
@@ -22,6 +23,7 @@ type UserRole = 'NORMAL' | 'CELEBRITY' | 'ORGANISATION' | 'CUSTOMER_CARE' | 'SUP
 interface User {
   id: string;
   phoneNumber: string;
+  username?: string;
   displayName: string;
   role: UserRole;
   status: 'ACTIVE' | 'SUSPENDED' | 'BANNED';
@@ -29,23 +31,21 @@ interface User {
   restrictions: Record<string, boolean>;
 }
 
-const DEMO_ACCOUNTS: Array<{ label: string; phone: string; role: UserRole }> = [
-  { label: 'Normal User', phone: '+15550000001', role: 'NORMAL' },
-  { label: 'Celebrity', phone: '+15550000002', role: 'CELEBRITY' },
-  { label: 'Organisation', phone: '+15550000003', role: 'ORGANISATION' },
-  { label: 'Customer Care', phone: '+15550000004', role: 'CUSTOMER_CARE' },
-  { label: 'Super Admin', phone: '+15550000005', role: 'SUPER_ADMIN' },
-];
-
 export default function FriendsAppWeb() {
-  const [token, setToken] = useState<string>('');
+  const [checkingSession, setCheckingSession] = useState(true);
   const [user, setUser] = useState<User | null>(null);
-  const [phoneNumber, setPhoneNumber] = useState('+15550000001');
-  const [otpCode, setOtpCode] = useState('123456');
+
+  // Auth form states
+  const [authMode, setAuthMode] = useState<'PASSWORD' | 'OTP' | 'REGISTER'>('PASSWORD');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [phoneNumber, setPhoneNumber] = useState('');
+  const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
   const [registerRole, setRegisterRole] = useState<'NORMAL' | 'CELEBRITY' | 'ORGANISATION'>('NORMAL');
   const [displayName, setDisplayName] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+
   const [activeTab, setActiveTab] = useState<'friends' | 'events' | 'celebrities' | 'support' | 'admin'>('friends');
 
   // Feature states
@@ -56,6 +56,76 @@ export default function FriendsAppWeb() {
   const [tickets, setTickets] = useState<any[]>([]);
   const [adminUsers, setAdminUsers] = useState<User[]>([]);
 
+  function setDefaultTabForRole(role: UserRole) {
+    if (role === 'SUPER_ADMIN') setActiveTab('admin');
+    else if (role === 'CUSTOMER_CARE') setActiveTab('support');
+    else if (role === 'ORGANISATION') setActiveTab('events');
+    else if (role === 'CELEBRITY') setActiveTab('celebrities');
+    else setActiveTab('friends');
+  }
+
+  // Restore session from HttpOnly cookie on page load / refresh / back navigation
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await apiFetch<{ user: User }>('/auth/me');
+        if (active && res.user) {
+          setUser(res.user);
+          setDefaultTabForRole(res.user.role);
+        }
+      } catch {
+        // Not signed in yet
+      } finally {
+        if (active) setCheckingSession(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function refreshData(currentUser: User) {
+    try {
+      const [ev, cel, sup] = await Promise.all([
+        apiFetch<{ events: any[] }>('/events?lat=37.7749&lng=-122.4194&radiusKm=100'),
+        apiFetch<{ celebrities: any[] }>('/celebrities'),
+        apiFetch<{ tickets: any[] }>('/support/tickets'),
+      ]);
+      setEvents(ev.events);
+      setCelebrities(cel.celebrities);
+      setTickets(sup.tickets);
+
+      if (currentUser.role === 'SUPER_ADMIN') {
+        const adm = await apiFetch<{ users: User[] }>('/admin/users');
+        setAdminUsers(adm.users);
+      }
+    } catch (e: any) {
+      setStatusMsg(e.message);
+    }
+  }
+
+  useEffect(() => {
+    if (user) {
+      refreshData(user);
+    }
+  }, [user]);
+
+  async function handlePasswordLogin(e: React.FormEvent) {
+    e.preventDefault();
+    setStatusMsg('');
+    try {
+      const res = await apiFetch<{ user: User }>('/auth/login-password', {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      });
+      setUser(res.user);
+      setDefaultTabForRole(res.user.role);
+    } catch (err: any) {
+      setStatusMsg(err.message);
+    }
+  }
+
   async function handleRequestOtp() {
     setStatusMsg('');
     try {
@@ -65,38 +135,16 @@ export default function FriendsAppWeb() {
       });
       setOtpSent(true);
       setStatusMsg(`OTP sent! ${res.devOtp ? `(Dev OTP: ${res.devOtp})` : ''}`);
-    } catch (e: any) {
-      setStatusMsg(e.message);
+    } catch (err: any) {
+      setStatusMsg(err.message);
     }
   }
 
-  async function handleQuickLogin(phone: string) {
+  async function handleVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
     setStatusMsg('');
     try {
-      await apiFetch('/auth/request-otp', {
-        method: 'POST',
-        body: JSON.stringify({ phoneNumber: phone }),
-      });
-      const res = await apiFetch<{ token: string; user: User }>('/auth/verify-otp', {
-        method: 'POST',
-        body: JSON.stringify({ phoneNumber: phone, otpCode: '123456' }),
-      });
-      setToken(res.token);
-      setUser(res.user);
-      if (res.user.role === 'SUPER_ADMIN') setActiveTab('admin');
-      else if (res.user.role === 'CUSTOMER_CARE') setActiveTab('support');
-      else if (res.user.role === 'ORGANISATION') setActiveTab('events');
-      else if (res.user.role === 'CELEBRITY') setActiveTab('celebrities');
-      else setActiveTab('friends');
-    } catch (e: any) {
-      setStatusMsg(e.message);
-    }
-  }
-
-  async function handleVerifyOtp() {
-    setStatusMsg('');
-    try {
-      const res = await apiFetch<{ token: string; user: User }>('/auth/verify-otp', {
+      const res = await apiFetch<{ user: User }>('/auth/verify-otp', {
         method: 'POST',
         body: JSON.stringify({
           phoneNumber,
@@ -105,46 +153,48 @@ export default function FriendsAppWeb() {
           displayName: displayName || undefined,
         }),
       });
-      setToken(res.token);
       setUser(res.user);
-      if (res.user.role === 'SUPER_ADMIN') setActiveTab('admin');
-      else if (res.user.role === 'CUSTOMER_CARE') setActiveTab('support');
-      else if (res.user.role === 'ORGANISATION') setActiveTab('events');
-      else if (res.user.role === 'CELEBRITY') setActiveTab('celebrities');
-      else setActiveTab('friends');
-    } catch (e: any) {
-      setStatusMsg(e.message);
+      setDefaultTabForRole(res.user.role);
+    } catch (err: any) {
+      setStatusMsg(err.message);
     }
   }
 
-  async function refreshData() {
-    if (!token || !user) return;
+  async function handleRegister(e: React.FormEvent) {
+    e.preventDefault();
+    setStatusMsg('');
     try {
-      const [ev, cel, sup] = await Promise.all([
-        apiFetch<{ events: any[] }>('/events?lat=37.7749&lng=-122.4194&radiusKm=100', {}, token),
-        apiFetch<{ celebrities: any[] }>('/celebrities', {}, token),
-        apiFetch<{ tickets: any[] }>('/support/tickets', {}, token),
-      ]);
-      setEvents(ev.events);
-      setCelebrities(cel.celebrities);
-      setTickets(sup.tickets);
-
-      if (user.role === 'SUPER_ADMIN') {
-        const adm = await apiFetch<{ users: User[] }>('/admin/users', {}, token);
-        setAdminUsers(adm.users);
-      }
-    } catch (e: any) {
-      setStatusMsg(e.message);
+      const res = await apiFetch<{ user: User }>('/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({
+          username,
+          password,
+          phoneNumber,
+          displayName,
+          role: registerRole,
+        }),
+      });
+      setUser(res.user);
+      setDefaultTabForRole(res.user.role);
+    } catch (err: any) {
+      setStatusMsg(err.message);
     }
   }
 
-  useEffect(() => {
-    refreshData();
-  }, [token]);
+  async function handleSignOut() {
+    await apiFetch('/auth/logout', { method: 'POST' });
+    setUser(null);
+    setEvents([]);
+    setCelebrities([]);
+    setTickets([]);
+    setAdminUsers([]);
+    setMatchState('IDLE');
+    setStatusMsg('Signed out successfully.');
+  }
 
   async function handleRandomConnect() {
     try {
-      const res = await apiFetch<any>('/matchmaking/join', { method: 'POST' }, token);
+      const res = await apiFetch<any>('/matchmaking/join', { method: 'POST' });
       if (res.status === 'MATCHED') {
         setMatchState('MATCHED');
         setMatchPartner(res.partnerDisplayName);
@@ -157,18 +207,17 @@ export default function FriendsAppWeb() {
   }
 
   async function handleUpgradePremium() {
-    const res = await apiFetch<{ user: User }>('/auth/upgrade-premium', { method: 'POST' }, token);
+    const res = await apiFetch<{ user: User }>('/auth/upgrade-premium', { method: 'POST' });
     setUser(res.user);
     setStatusMsg('Upgraded to Premium! You can now Audio & Video call Celebrities.');
   }
 
   async function handleCallCelebrity(celebId: string, mode: 'AUDIO' | 'VIDEO') {
     try {
-      const res = await apiFetch<any>(
-        `/celebrities/${celebId}/call`,
-        { method: 'POST', body: JSON.stringify({ mode }) },
-        token
-      );
+      const res = await apiFetch<any>(`/celebrities/${celebId}/call`, {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
       setStatusMsg(`Connected ${mode} call in room: ${res.session.roomName}`);
     } catch (e: any) {
       setStatusMsg(e.message);
@@ -177,13 +226,12 @@ export default function FriendsAppWeb() {
 
   async function handleBookEvent(eventId: string, tierId: string) {
     try {
-      const res = await apiFetch<any>(
-        `/events/${eventId}/book`,
-        { method: 'POST', body: JSON.stringify({ tierId, quantity: 1 }) },
-        token
-      );
+      const res = await apiFetch<any>(`/events/${eventId}/book`, {
+        method: 'POST',
+        body: JSON.stringify({ tierId, quantity: 1 }),
+      });
       setStatusMsg(`Ticket booked! QR Hash: ${res.booking.qrCodeHash}`);
-      refreshData();
+      if (user) refreshData(user);
     } catch (e: any) {
       setStatusMsg(e.message);
     }
@@ -191,121 +239,217 @@ export default function FriendsAppWeb() {
 
   async function handleCreateSupport(channel: 'CALL' | 'TEXT') {
     try {
-      const res = await apiFetch<any>(
-        '/support/tickets',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            channel,
-            subject: `${channel} Support Request`,
-            initialMessage: 'Hello Customer Care, I need assistance.',
-          }),
-        },
-        token
-      );
+      const res = await apiFetch<any>('/support/tickets', {
+        method: 'POST',
+        body: JSON.stringify({
+          channel,
+          subject: `${channel} Support Request`,
+          initialMessage: 'Hello Customer Care, I need assistance.',
+        }),
+      });
       setStatusMsg(
         channel === 'CALL'
           ? `Support call room ready: ${res.ticket.roomName}`
           : `Support chat ticket #${res.ticket.id.slice(0, 8)} created`
       );
-      refreshData();
+      if (user) refreshData(user);
     } catch (e: any) {
       setStatusMsg(e.message);
     }
   }
 
   async function handleBanUser(targetId: string, status: 'ACTIVE' | 'BANNED') {
-    await apiFetch(
-      `/admin/users/${targetId}/status`,
-      { method: 'PATCH', body: JSON.stringify({ status, reason: 'Admin moderation' }) },
-      token
+    await apiFetch(`/admin/users/${targetId}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status, reason: 'Admin moderation' }),
+    });
+    if (user) refreshData(user);
+  }
+
+  if (checkingSession) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-slate-950 text-slate-300">
+        <p className="text-sm">Checking session...</p>
+      </main>
     );
-    refreshData();
   }
 
   if (!user) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-lg flex-col justify-center px-6">
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-6">
         <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-8 shadow-2xl">
-          <h1 className="text-2xl font-bold text-white">Friends App</h1>
-          <p className="mt-1 text-sm text-slate-400">
-            Click any role below for instant dummy login (or use Phone + OTP below)
+          <div className="flex items-center gap-2">
+            <Lock className="h-5 w-5 text-indigo-400" />
+            <h1 className="text-2xl font-bold text-white">Friends App</h1>
+          </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Secure session login — sign in with your account credentials
           </p>
 
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {DEMO_ACCOUNTS.map((acc) => (
-              <button
-                key={acc.phone}
-                onClick={() => handleQuickLogin(acc.phone)}
-                className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-600 hover:text-white transition"
-              >
-                {acc.label} →
-              </button>
-            ))}
+          <div className="mt-5 grid grid-cols-3 gap-1 rounded-lg bg-slate-950 p-1 text-xs">
+            <button
+              type="button"
+              onClick={() => { setAuthMode('PASSWORD'); setStatusMsg(''); }}
+              className={`rounded-md py-2 font-medium ${authMode === 'PASSWORD' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
+            >
+              Username
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAuthMode('OTP'); setStatusMsg(''); }}
+              className={`rounded-md py-2 font-medium ${authMode === 'OTP' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
+            >
+              Mobile + OTP
+            </button>
+            <button
+              type="button"
+              onClick={() => { setAuthMode('REGISTER'); setStatusMsg(''); }}
+              className={`rounded-md py-2 font-medium ${authMode === 'REGISTER' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
+            >
+              Register
+            </button>
           </div>
 
-          <div className="mt-6 space-y-4">
-            <div>
-              <label className="block text-xs text-slate-400">Mobile Number</label>
-              <input
-                value={phoneNumber}
-                onChange={(e) => setPhoneNumber(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
-            </div>
+          {authMode === 'PASSWORD' && (
+            <form onSubmit={handlePasswordLogin} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs text-slate-400">Username</label>
+                <input
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Enter username"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400">Password</label>
+                <input
+                  required
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Enter password"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500"
+              >
+                Sign In
+              </button>
+            </form>
+          )}
 
-            {otpSent && (
-              <>
+          {authMode === 'OTP' && (
+            <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
+              <div>
+                <label className="block text-xs text-slate-400">Mobile Number</label>
+                <input
+                  required
+                  value={phoneNumber}
+                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  placeholder="+15550000001"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              {otpSent && (
                 <div>
-                  <label className="block text-xs text-slate-400">OTP Code</label>
+                  <label className="block text-xs text-slate-400">6-Digit OTP</label>
                   <input
+                    required
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value)}
+                    placeholder="Enter OTP"
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs text-slate-400">New Account Role</label>
-                    <select
-                      value={registerRole}
-                      onChange={(e) => setRegisterRole(e.target.value as any)}
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    >
-                      <option value="NORMAL">Normal User</option>
-                      <option value="CELEBRITY">Celebrity</option>
-                      <option value="ORGANISATION">Organisation</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs text-slate-400">Display Name</label>
-                    <input
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Optional"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                    />
-                  </div>
-                </div>
-              </>
-            )}
+              )}
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={handleRequestOtp}
+                  className="flex-1 rounded-lg bg-slate-800 py-2.5 text-sm font-medium text-white hover:bg-slate-700"
+                >
+                  Send OTP
+                </button>
+                <button
+                  type="submit"
+                  disabled={!otpSent}
+                  className="flex-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  Verify & Login
+                </button>
+              </div>
+            </form>
+          )}
 
-            <div className="flex gap-3">
+          {authMode === 'REGISTER' && (
+            <form onSubmit={handleRegister} className="mt-5 space-y-3">
+              <div>
+                <label className="block text-xs text-slate-400">Account Type</label>
+                <select
+                  value={registerRole}
+                  onChange={(e) => setRegisterRole(e.target.value as any)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="NORMAL">Normal User</option>
+                  <option value="CELEBRITY">Celebrity</option>
+                  <option value="ORGANISATION">Organisation</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400">Display Name</label>
+                <input
+                  required
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Your full or stage name"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400">Username</label>
+                <input
+                  required
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  placeholder="Choose a username"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400">Mobile Number</label>
+                <input
+                  required
+                  value={phoneNumber}
+                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  placeholder="+15551234567"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-400">Password</label>
+                <input
+                  required
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </div>
               <button
-                onClick={handleRequestOtp}
-                className="flex-1 rounded-lg bg-slate-800 py-2.5 text-sm font-medium text-white hover:bg-slate-700"
+                type="submit"
+                className="w-full rounded-lg bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500"
               >
-                Send OTP
+                Create Account
               </button>
-              <button
-                onClick={handleVerifyOtp}
-                className="flex-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white hover:bg-indigo-500"
-              >
-                Verify & Login
-              </button>
-            </div>
-            {statusMsg && <p className="text-xs text-amber-400">{statusMsg}</p>}
-          </div>
+            </form>
+          )}
+
+          {statusMsg && <p className="mt-4 text-xs text-amber-400">{statusMsg}</p>}
         </div>
       </main>
     );
@@ -332,13 +476,10 @@ export default function FriendsAppWeb() {
               </button>
             )}
             <button
-              onClick={() => {
-                setUser(null);
-                setToken('');
-              }}
-              className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300"
+              onClick={handleSignOut}
+              className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:bg-slate-800"
             >
-              <LogOut className="h-3.5 w-3.5" /> Logout
+              <LogOut className="h-3.5 w-3.5" /> Sign Out
             </button>
           </div>
         </div>

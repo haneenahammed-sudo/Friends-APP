@@ -106,4 +106,43 @@ describe('Friends App Backend Core Flows', () => {
     });
     expect(blockedMe.statusCode).toBe(403);
   });
+
+  it('persists session via HttpOnly cookie and blocks switching accounts until sign out', async () => {
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/auth/login-password',
+      payload: { username: 'alex', password: 'Friends@123' },
+    });
+    expect(loginRes.statusCode).toBe(200);
+    const setCookie = loginRes.headers['set-cookie'] as string;
+    expect(setCookie).toContain('friends_session=');
+    const cookiePair = setCookie.split(';')[0];
+
+    // Session persists on /auth/me without Bearer header
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/auth/me',
+      headers: { cookie: cookiePair },
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().user.username).toBe('alex');
+
+    // Trying to switch to another account while signed in is blocked (409)
+    const switchRes = await app.inject({
+      method: 'POST',
+      url: '/auth/login-password',
+      headers: { cookie: cookiePair },
+      payload: { username: 'superadmin', password: 'Admin@12345' },
+    });
+    expect(switchRes.statusCode).toBe(409);
+
+    // Sign out clears session cookie
+    const logoutRes = await app.inject({
+      method: 'POST',
+      url: '/auth/logout',
+      headers: { cookie: cookiePair },
+    });
+    expect(logoutRes.statusCode).toBe(200);
+    expect(String(logoutRes.headers['set-cookie'])).toContain('Max-Age=0');
+  });
 });

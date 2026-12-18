@@ -13,6 +13,10 @@ import type {
   UserRestrictions,
 } from '../types/index.js';
 
+export function hashPassword(password: string): string {
+  return crypto.createHash('sha256').update(password).digest('hex');
+}
+
 export const DEFAULT_RESTRICTIONS: UserRestrictions = {
   can_random_call: true,
   can_call_celebrities: true,
@@ -57,6 +61,8 @@ class MemoryStore {
     this.users.set(normalId, {
       id: normalId,
       phoneNumber: '+15550000001',
+      username: 'alex',
+      passwordHash: hashPassword('Friends@123'),
       displayName: 'Alex (Normal User)',
       role: 'NORMAL',
       status: 'ACTIVE',
@@ -68,6 +74,8 @@ class MemoryStore {
     this.users.set(celebId, {
       id: celebId,
       phoneNumber: '+15550000002',
+      username: 'maya_star',
+      passwordHash: hashPassword('Friends@123'),
       displayName: 'Maya Star',
       role: 'CELEBRITY',
       status: 'ACTIVE',
@@ -107,6 +115,8 @@ class MemoryStore {
     this.users.set(orgId, {
       id: orgId,
       phoneNumber: '+15550000003',
+      username: 'horizon_events',
+      passwordHash: hashPassword('Friends@123'),
       displayName: 'Horizon Events Co.',
       role: 'ORGANISATION',
       status: 'ACTIVE',
@@ -158,6 +168,8 @@ class MemoryStore {
     this.users.set(careId, {
       id: careId,
       phoneNumber: '+15550000004',
+      username: 'sam_care',
+      passwordHash: hashPassword('Care@12345'),
       displayName: 'Sam (Customer Care)',
       role: 'CUSTOMER_CARE',
       status: 'ACTIVE',
@@ -169,6 +181,8 @@ class MemoryStore {
     this.users.set(adminId, {
       id: adminId,
       phoneNumber: '+15550000005',
+      username: 'superadmin',
+      passwordHash: hashPassword('Admin@12345'),
       displayName: 'Super Admin',
       role: 'SUPER_ADMIN',
       status: 'ACTIVE',
@@ -181,6 +195,14 @@ class MemoryStore {
   findUserByPhone(phoneNumber: string): User | undefined {
     for (const user of this.users.values()) {
       if (user.phoneNumber === phoneNumber) return user;
+    }
+    return undefined;
+  }
+
+  findUserByUsername(username: string): User | undefined {
+    const normalized = username.trim().toLowerCase();
+    for (const user of this.users.values()) {
+      if (user.username?.toLowerCase() === normalized) return user;
     }
     return undefined;
   }

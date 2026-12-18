@@ -2,6 +2,8 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import { store } from '../store/memoryStore.js';
 import type { User, UserRestrictions, UserRole } from '../types/index.js';
 
+export const SESSION_COOKIE_NAME = 'friends_session';
+
 declare module '@fastify/jwt' {
   interface FastifyJWT {
     payload: { userId: string; role: UserRole };
@@ -9,9 +11,37 @@ declare module '@fastify/jwt' {
   }
 }
 
+export function extractCookie(cookieHeader: string | undefined, name: string): string | undefined {
+  if (!cookieHeader) return undefined;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const [k, ...rest] = part.trim().split('=');
+    if (k === name) {
+      return decodeURIComponent(rest.join('='));
+    }
+  }
+  return undefined;
+}
+
+export function sanitizeUser(user: User): Omit<User, 'passwordHash'> {
+  const { passwordHash: _removed, ...safe } = user;
+  return safe;
+}
+
 export async function authenticate(request: FastifyRequest, reply: FastifyReply) {
   try {
-    await request.jwtVerify();
+    const authHeader = request.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      await request.jwtVerify();
+    } else {
+      const cookieToken = extractCookie(request.headers.cookie, SESSION_COOKIE_NAME);
+      if (!cookieToken) {
+        return reply.code(401).send({ error: 'Unauthorized' });
+      }
+      const decoded = request.server.jwt.verify<{ userId: string; role: UserRole }>(cookieToken);
+      request.user = decoded;
+    }
+
     const user = store.users.get(request.user.userId);
     if (!user) {
       return reply.code(401).send({ error: 'Account not found' });

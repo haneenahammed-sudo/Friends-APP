@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { authenticate, getAuthenticatedUser } from '../middleware/auth.js';
-import { DEFAULT_RESTRICTIONS, store } from '../store/memoryStore.js';
+import {
+  authenticate,
+  extractCookie,
+  getAuthenticatedUser,
+  sanitizeUser,
+  SESSION_COOKIE_NAME,
+} from '../middleware/auth.js';
+import { DEFAULT_RESTRICTIONS, hashPassword, store } from '../store/memoryStore.js';
 import type { User } from '../types/index.js';
 
 const RequestOtpSchema = z.object({
@@ -18,11 +24,79 @@ const VerifyOtpSchema = z.object({
   stageName: z.string().min(2).max(120).optional(),
 });
 
+const PasswordLoginSchema = z.object({
+  username: z.string().min(2).max(60),
+  password: z.string().min(4).max(128),
+});
+
+const RegisterSchema = z.object({
+  username: z.string().min(3).max(60),
+  password: z.string().min(6).max(128),
+  phoneNumber: z.string().min(8).max(20),
+  displayName: z.string().min(2).max(100),
+  role: z.enum(['NORMAL', 'CELEBRITY', 'ORGANISATION']).default('NORMAL'),
+  companyName: z.string().min(2).max(150).optional(),
+  stageName: z.string().min(2).max(120).optional(),
+});
+
+function setSessionCookie(reply: FastifyReply, token: string) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  reply.header(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secure}`
+  );
+}
+
+function clearSessionCookie(reply: FastifyReply) {
+  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  reply.header(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`
+  );
+}
+
+function ensureNotAlreadySignedIn(app: FastifyInstance, request: FastifyRequest, reply: FastifyReply): boolean {
+  const existingCookie = extractCookie(request.headers.cookie, SESSION_COOKIE_NAME);
+  if (!existingCookie) return true;
+  try {
+    app.jwt.verify(existingCookie);
+    reply.code(409).send({
+      error: 'You are already signed in. Please Sign Out before logging into another account.',
+    });
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function createRoleProfileIfNeeded(
+  user: User,
+  opts?: { companyName?: string; stageName?: string }
+) {
+  if (user.role === 'CELEBRITY') {
+    store.celebrities.set(user.id, {
+      userId: user.id,
+      stageName: opts?.stageName ?? user.displayName,
+      bio: '',
+      verifiedStatus: 'PENDING',
+      isAvailableForCalls: false,
+    });
+    store.celebrityMedia.set(user.id, []);
+  } else if (user.role === 'ORGANISATION') {
+    store.organisations.set(user.id, {
+      userId: user.id,
+      companyName: opts?.companyName ?? user.displayName,
+      description: '',
+      verifiedStatus: 'PENDING',
+    });
+  }
+}
+
 export async function authRoutes(app: FastifyInstance) {
   app.post('/auth/request-otp', async (request, reply) => {
     const body = RequestOtpSchema.safeParse(request.body);
     if (!body.success) {
-      return reply.code(400).send({ error: body.error.flatten() });
+      return reply.code(400).send({ error: 'Please enter a valid mobile number (8-20 digits).' });
     }
 
     const isDemoPhone = /^\+1555000000[1-5]$/.test(body.data.phoneNumber);
@@ -44,9 +118,11 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post('/auth/verify-otp', async (request, reply) => {
+    if (!ensureNotAlreadySignedIn(app, request, reply)) return;
+
     const body = VerifyOtpSchema.safeParse(request.body);
     if (!body.success) {
-      return reply.code(400).send({ error: body.error.flatten() });
+      return reply.code(400).send({ error: 'Invalid mobile number or 6-digit OTP format.' });
     }
 
     const { phoneNumber, otpCode, displayName, role, companyName, stageName } = body.data;
@@ -73,24 +149,7 @@ export async function authRoutes(app: FastifyInstance) {
         createdAt: new Date().toISOString(),
       };
       store.users.set(newUser.id, newUser);
-
-      if (chosenRole === 'CELEBRITY') {
-        store.celebrities.set(newUser.id, {
-          userId: newUser.id,
-          stageName: stageName ?? newUser.displayName,
-          bio: '',
-          verifiedStatus: 'PENDING',
-          isAvailableForCalls: false,
-        });
-        store.celebrityMedia.set(newUser.id, []);
-      } else if (chosenRole === 'ORGANISATION') {
-        store.organisations.set(newUser.id, {
-          userId: newUser.id,
-          companyName: companyName ?? newUser.displayName,
-          description: '',
-          verifiedStatus: 'PENDING',
-        });
-      }
+      createRoleProfileIfNeeded(newUser, { companyName, stageName });
       user = newUser;
     }
 
@@ -101,11 +160,79 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const token = app.jwt.sign({ userId: user.id, role: user.role });
-    return { token, isNewUser, user };
+    setSessionCookie(reply, token);
+    return { token, isNewUser, user: sanitizeUser(user) };
+  });
+
+  app.post('/auth/login-password', async (request, reply) => {
+    if (!ensureNotAlreadySignedIn(app, request, reply)) return;
+
+    const body = PasswordLoginSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: 'Username and password are required.' });
+    }
+
+    const user = store.findUserByUsername(body.data.username);
+    if (!user || !user.passwordHash || user.passwordHash !== hashPassword(body.data.password)) {
+      return reply.code(401).send({ error: 'Invalid username or password' });
+    }
+
+    if (user.status !== 'ACTIVE') {
+      return reply.code(403).send({
+        error: `Account is ${user.status.toLowerCase()}. Contact Customer Care.`,
+      });
+    }
+
+    const token = app.jwt.sign({ userId: user.id, role: user.role });
+    setSessionCookie(reply, token);
+    return { token, user: sanitizeUser(user) };
+  });
+
+  app.post('/auth/register', async (request, reply) => {
+    if (!ensureNotAlreadySignedIn(app, request, reply)) return;
+
+    const body = RegisterSchema.safeParse(request.body);
+    if (!body.success) {
+      return reply.code(400).send({ error: 'Please fill in all required registration fields.' });
+    }
+
+    if (store.findUserByUsername(body.data.username)) {
+      return reply.code(409).send({ error: 'Username is already taken.' });
+    }
+    if (store.findUserByPhone(body.data.phoneNumber)) {
+      return reply.code(409).send({ error: 'Mobile number is already registered.' });
+    }
+
+    const newUser: User = {
+      id: crypto.randomUUID(),
+      phoneNumber: body.data.phoneNumber,
+      username: body.data.username.trim().toLowerCase(),
+      passwordHash: hashPassword(body.data.password),
+      displayName: body.data.displayName,
+      role: body.data.role,
+      status: 'ACTIVE',
+      restrictions: { ...DEFAULT_RESTRICTIONS },
+      isPremium: false,
+      createdAt: new Date().toISOString(),
+    };
+    store.users.set(newUser.id, newUser);
+    createRoleProfileIfNeeded(newUser, {
+      companyName: body.data.companyName,
+      stageName: body.data.stageName,
+    });
+
+    const token = app.jwt.sign({ userId: newUser.id, role: newUser.role });
+    setSessionCookie(reply, token);
+    return reply.code(201).send({ token, user: sanitizeUser(newUser) });
+  });
+
+  app.post('/auth/logout', async (_request, reply) => {
+    clearSessionCookie(reply);
+    return { message: 'Signed out successfully' };
   });
 
   app.get('/auth/me', { preHandler: [authenticate] }, async (request) => {
-    return { user: getAuthenticatedUser(request) };
+    return { user: sanitizeUser(getAuthenticatedUser(request)) };
   });
 
   app.post('/auth/upgrade-premium', { preHandler: [authenticate] }, async (request) => {
@@ -114,7 +241,7 @@ export async function authRoutes(app: FastifyInstance) {
     user.premiumExpiresAt = new Date(Date.now() + 30 * 86400000).toISOString();
     return {
       message: 'Upgraded to Premium Plan',
-      user,
+      user: sanitizeUser(user),
     };
   });
 }

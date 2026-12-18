@@ -20,6 +20,8 @@ export interface UserRestrictions {
 export interface User {
   id: string;
   phoneNumber: string;
+  username?: string;
+  passwordHash?: string;
   displayName: string;
   role: UserRole;
   status: AccountStatus;
