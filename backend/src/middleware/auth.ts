@@ -44,6 +44,11 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
 
     const user = store.users.get(request.user.userId);
     if (!user) {
+      const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+      reply.header(
+        'Set-Cookie',
+        `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure}`
+      );
       return reply.code(401).send({ error: 'Account not found' });
     }
     if (user.status !== 'ACTIVE') {

@@ -59,12 +59,18 @@ function ensureNotAlreadySignedIn(app: FastifyInstance, request: FastifyRequest,
   const existingCookie = extractCookie(request.headers.cookie, SESSION_COOKIE_NAME);
   if (!existingCookie) return true;
   try {
-    app.jwt.verify(existingCookie);
+    const decoded = app.jwt.verify<{ userId: string }>(existingCookie);
+    const existingUser = store.users.get(decoded.userId);
+    if (!existingUser || existingUser.status !== 'ACTIVE') {
+      clearSessionCookie(reply);
+      return true;
+    }
     reply.code(409).send({
       error: 'You are already signed in. Please Sign Out before logging into another account.',
     });
     return false;
   } catch {
+    clearSessionCookie(reply);
     return true;
   }
 }
