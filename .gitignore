@@ -1,0 +1,23 @@
+# Dependencies & builds
+node_modules/
+dist/
+.next/
+out/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Android
+android/.gradle/
+android/app/build/
+android/local.properties
+*.apk
+*.aab
+
+# iOS / Xcode
+ios/.build/
+.DS_Store
+*.xcuserstate
+DerivedData/
