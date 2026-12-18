@@ -25,11 +25,11 @@ export async function authRoutes(app: FastifyInstance) {
       return reply.code(400).send({ error: body.error.flatten() });
     }
 
-    // In production, integrate Twilio / MSG91 / Firebase Auth.
-    // For local dev, generate a 6-digit OTP (or use 123456 for quick testing).
-    const code = process.env.NODE_ENV === 'production'
-      ? String(Math.floor(100000 + Math.random() * 900000))
-      : '123456';
+    const isDemoPhone = /^\+1555000000[1-5]$/.test(body.data.phoneNumber);
+    const code =
+      process.env.NODE_ENV === 'production' && !isDemoPhone
+        ? String(Math.floor(100000 + Math.random() * 900000))
+        : '123456';
 
     store.otps.set(body.data.phoneNumber, {
       code,

@@ -18,9 +18,22 @@ export async function apiFetch<T>(
     headers,
   });
 
-  const data = await res.json();
+  const text = await res.text();
+  let data: any = {};
+  try {
+    data = text ? JSON.parse(text) : {};
+  } catch {
+    data = { error: text || `HTTP ${res.status}` };
+  }
+
   if (!res.ok) {
-    throw new Error(data.error ?? `Request failed (${res.status})`);
+    const errMsg =
+      typeof data.error === 'string'
+        ? data.error
+        : typeof data.message === 'string'
+          ? data.message
+          : JSON.stringify(data.error ?? data);
+    throw new Error(errMsg || `Request failed (${res.status})`);
   }
   return data as T;
 }
