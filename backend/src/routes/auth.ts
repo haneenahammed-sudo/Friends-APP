@@ -51,7 +51,7 @@ function clearSessionCookie(reply: FastifyReply) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   reply.header(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure}`
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT${secure}`
   );
 }
 

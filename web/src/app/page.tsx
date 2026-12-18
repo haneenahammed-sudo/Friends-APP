@@ -182,14 +182,17 @@ export default function FriendsAppWeb() {
   }
 
   async function handleSignOut() {
-    await apiFetch('/auth/logout', { method: 'POST' });
-    setUser(null);
-    setEvents([]);
-    setCelebrities([]);
-    setTickets([]);
-    setAdminUsers([]);
-    setMatchState('IDLE');
-    setStatusMsg('Signed out successfully.');
+    try {
+      await apiFetch('/auth/logout', { method: 'POST', body: JSON.stringify({}) });
+    } finally {
+      setUser(null);
+      setEvents([]);
+      setCelebrities([]);
+      setTickets([]);
+      setAdminUsers([]);
+      setMatchState('IDLE');
+      setStatusMsg('Signed out successfully.');
+    }
   }
 
   async function handleRandomConnect() {
