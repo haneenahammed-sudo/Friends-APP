@@ -46,7 +46,8 @@ class MemoryStore {
   auditLogs: AdminAuditLog[] = [];
 
   constructor() {
-    this.seed();
+    // Demo identities must never exist in a production process.
+    if (process.env.NODE_ENV !== 'production') this.seed();
   }
 
   private seed() {

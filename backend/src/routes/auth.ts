@@ -43,7 +43,7 @@ function setSessionCookie(reply: FastifyReply, token: string) {
   const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
   reply.header(
     'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${secure}`
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${secure}`
   );
 }
 
@@ -100,16 +100,15 @@ function createRoleProfileIfNeeded(
 
 export async function authRoutes(app: FastifyInstance) {
   app.post('/auth/request-otp', async (request, reply) => {
+    if (process.env.NODE_ENV === 'production') {
+      return reply.code(503).send({ error: 'Phone verification is temporarily unavailable.' });
+    }
     const body = RequestOtpSchema.safeParse(request.body);
     if (!body.success) {
       return reply.code(400).send({ error: 'Please enter a valid mobile number (8-20 digits).' });
     }
 
-    const isDemoPhone = /^\+1555000000[1-5]$/.test(body.data.phoneNumber);
-    const code =
-      process.env.NODE_ENV === 'production' && !isDemoPhone
-        ? String(Math.floor(100000 + Math.random() * 900000))
-        : '123456';
+    const code = '123456';
 
     store.otps.set(body.data.phoneNumber, {
       code,
@@ -124,6 +123,9 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post('/auth/verify-otp', async (request, reply) => {
+    if (process.env.NODE_ENV === 'production') {
+      return reply.code(503).send({ error: 'Phone verification is temporarily unavailable.' });
+    }
     if (!ensureNotAlreadySignedIn(app, request, reply)) return;
 
     const body = VerifyOtpSchema.safeParse(request.body);
@@ -195,6 +197,9 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post('/auth/register', async (request, reply) => {
+    if (process.env.NODE_ENV === 'production') {
+      return reply.code(503).send({ error: 'Registration is temporarily unavailable.' });
+    }
     if (!ensureNotAlreadySignedIn(app, request, reply)) return;
 
     const body = RegisterSchema.safeParse(request.body);
@@ -241,7 +246,10 @@ export async function authRoutes(app: FastifyInstance) {
     return { user: sanitizeUser(getAuthenticatedUser(request)) };
   });
 
-  app.post('/auth/upgrade-premium', { preHandler: [authenticate] }, async (request) => {
+  app.post('/auth/upgrade-premium', { preHandler: [authenticate] }, async (request, reply) => {
+    if (process.env.NODE_ENV === 'production') {
+      return reply.code(503).send({ error: 'Premium purchases are not available yet.' });
+    }
     const user = getAuthenticatedUser(request);
     user.isPremium = true;
     user.premiumExpiresAt = new Date(Date.now() + 30 * 86400000).toISOString();

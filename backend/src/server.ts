@@ -11,11 +11,18 @@ import { matchmakingRoutes } from './routes/matchmaking.js';
 import { supportRoutes } from './routes/support.js';
 
 export function buildServer() {
+  const production = process.env.NODE_ENV === 'production';
+  const secret = process.env.JWT_SECRET;
+  if (production && (!secret || secret.length < 32 || secret === 'friends-app-dev-secret-change-in-prod')) {
+    throw new Error('Production requires a strong JWT_SECRET of at least 32 characters');
+  }
   const app = Fastify({ logger: true });
 
-  app.register(cors, { origin: true });
+  // The hosted web app uses the same-origin Next.js API proxy.
+  app.register(cors, { origin: production ? false : true });
   app.register(jwt, {
-    secret: process.env.JWT_SECRET ?? 'friends-app-dev-secret-change-in-prod',
+    secret: secret ?? 'friends-app-dev-secret-change-in-prod',
+    sign: { expiresIn: '15m' },
   });
   app.register(websocket);
 
