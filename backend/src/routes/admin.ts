@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { authenticate, getAuthenticatedUser, requireRole } from '../middleware/auth.js';
+import { authenticate, getAuthenticatedUser, requireRole, sanitizeUser } from '../middleware/auth.js';
 import { store } from '../store/memoryStore.js';
 
 const UpdateStatusSchema = z.object({
@@ -29,7 +29,7 @@ export async function adminRoutes(app: FastifyInstance) {
   // List all users on platform
   app.get('/admin/users', { preHandler: adminGuard }, async () => {
     return {
-      users: Array.from(store.users.values()),
+      users: Array.from(store.users.values(), sanitizeUser),
       celebrities: Array.from(store.celebrities.values()),
       organisations: Array.from(store.organisations.values()),
     };
@@ -55,7 +55,7 @@ export async function adminRoutes(app: FastifyInstance) {
       createdAt: new Date().toISOString(),
     });
 
-    return { user: target };
+    return { user: sanitizeUser(target) };
   });
 
   // Apply granular feature restrictions
@@ -80,7 +80,7 @@ export async function adminRoutes(app: FastifyInstance) {
       createdAt: new Date().toISOString(),
     });
 
-    return { user: target };
+    return { user: sanitizeUser(target) };
   });
 
   // Approve / Reject Celebrity account

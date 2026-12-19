@@ -24,8 +24,18 @@ export function extractCookie(cookieHeader: string | undefined, name: string): s
 }
 
 export function sanitizeUser(user: User): Omit<User, 'passwordHash'> {
-  const { passwordHash: _removed, ...safe } = user;
-  return safe;
+  return {
+    id: user.id,
+    phoneNumber: user.phoneNumber,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    status: user.status,
+    restrictions: user.restrictions,
+    isPremium: user.isPremium,
+    premiumExpiresAt: user.premiumExpiresAt,
+    createdAt: user.createdAt,
+  };
 }
 
 export async function authenticate(request: FastifyRequest, reply: FastifyReply) {
