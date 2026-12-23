@@ -22,6 +22,7 @@ export interface User {
   phoneNumber: string;
   email?: string;
   emailVerifiedAt?: string;
+  firebaseUid?: string;
   username?: string;
   passwordHash?: string;
   displayName: string;

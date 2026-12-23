@@ -6,6 +6,7 @@ import { DEFAULT_RESTRICTIONS } from '../store/memoryStore.js';
 import { store } from '../store/platformStore.js';
 import { hashSecurePassword, verifyPassword } from '../security/password.js';
 import { sendVerificationEmail } from '../security/email.js';
+import { firebaseEnabled, firebaseRegister, firebaseReset, firebaseSignIn } from '../security/firebaseAuth.js';
 import type { User } from '../types/index.js';
 
 const emailSchema = z.string().trim().email().max(254).transform((v) => v.toLowerCase());
@@ -93,6 +94,17 @@ export async function authRoutes(app: FastifyInstance) {
     if (await limited(request, reply, 'signup', email)) return;
     if (await store.findUser('username', username)) return reply.code(409).send({ error: 'Username is already taken.' });
     if (await store.findUser('email', email)) return reply.code(202).send({ verificationRequired: true });
+    if (firebaseEnabled()) {
+      try {
+        const uid = await firebaseRegister(email, password);
+        const pending: User = { id: crypto.randomUUID(), firebaseUid: uid, email, username, displayName, role,
+          phoneNumber: '', status: 'ACTIVE', restrictions: { ...DEFAULT_RESTRICTIONS }, isPremium: false,
+          createdAt: new Date().toISOString() };
+        await store.saveChallenge({ key: 'firebase-signup:' + email, codeHash: digest(uid), payload: { user: pending },
+          expiresAt: new Date(Date.now() + 86400000).toISOString(), attempts: 0 });
+        return reply.code(202).send({ verificationRequired: true, verificationMode: 'link' });
+      } catch { return reply.code(503).send({ error: 'Unable to send the verification link. Please try again.' }); }
+    }
     const pending = {
       id: crypto.randomUUID(), email, username, passwordHash: await hashSecurePassword(password),
       displayName, role, phoneNumber: '', status: 'ACTIVE', restrictions: { ...DEFAULT_RESTRICTIONS },
@@ -105,6 +117,7 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post('/auth/verify-email', async (request, reply) => {
+    if (firebaseEnabled()) return reply.code(410).send({ error: 'Open the verification link in your email.' });
     if (await alreadySignedIn(app, request, reply)) return;
     const body = signupCodeInput.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: 'Invalid email or code.' });
@@ -132,6 +145,28 @@ export async function authRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send({ error: 'Username and password are required.' });
     const { username, password } = body.data;
     if (await limited(request, reply, 'login', username)) return;
+    if (firebaseEnabled()) {
+      const existing = await store.findUser(username.includes('@') ? 'email' : 'username', username);
+      const email = existing?.email ?? (username.includes('@') ? username.toLowerCase() : '');
+      if (!email) return reply.code(401).send({ error: 'Invalid username or password.' });
+      try {
+        const identity = await firebaseSignIn(email, password);
+        if (!identity.emailVerified) return reply.code(403).send({ error: 'Verify your email using the link first.' });
+        let user = existing;
+        if (!user) {
+          const pending = await store.consumeChallenge('firebase-signup:' + email, digest(identity.localId));
+          user = pending?.user as User | undefined;
+          if (!user || user.firebaseUid !== identity.localId) {
+            return reply.code(400).send({ error: 'Registration expired. Register again with the same email and password.' });
+          }
+          const verified = { ...user, emailVerifiedAt: new Date().toISOString() };
+          await store.transaction(async (db) => { await db.users.put(verified.id, verified); await createProfile(verified, db); });
+          user = verified;
+        }
+        if (user.firebaseUid !== identity.localId || user.status !== 'ACTIVE') throw new Error('Invalid identity');
+        return session(app, reply, user);
+      } catch { return reply.code(401).send({ error: 'Invalid username or password, or registration could not be completed.' }); }
+    }
     const user = await store.findUser(username.includes('@') ? 'email' : 'username', username);
     if (!user || !await verifyPassword(password, user.passwordHash) || user.status !== 'ACTIVE' ||
         (production() && !user.emailVerifiedAt)) {
@@ -145,6 +180,10 @@ export async function authRoutes(app: FastifyInstance) {
     if (!body.success) return reply.code(400).send({ error: 'Invalid email.' });
     const { email } = body.data;
     if (await limited(request, reply, 'reset', email)) return;
+    if (firebaseEnabled()) {
+      try { await firebaseReset(email); } catch { request.log.warn('Password reset delivery failed'); }
+      return reply.code(202).send({ message: 'If the account exists, a reset link has been sent.' });
+    }
     const user = await store.findUser('email', email);
     if (user?.emailVerifiedAt && user.status === 'ACTIVE') {
       try { await sendCode(email, 'reset', { userId: user.id }); }
@@ -154,6 +193,7 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post('/auth/reset-password', async (request, reply) => {
+    if (firebaseEnabled()) return reply.code(410).send({ error: 'Open the reset link in your email.' });
     const body = codeInput.extend({ password: passwordSchema }).safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: 'Invalid email, code or password.' });
     const { email, code, password } = body.data;

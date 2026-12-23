@@ -56,6 +56,9 @@ export function buildServer() {
 const isMainModule = fileURLToPath(import.meta.url) === process.argv[1];
 if (isMainModule) {
   const start = async () => {
+    if (process.env.NODE_ENV === 'production' && !process.env.FIREBASE_API_KEY) {
+      throw new Error('FIREBASE_API_KEY is required in production');
+    }
     const app = buildServer();
     await initializeDatabase();
     await pruneExpiredAuthData();

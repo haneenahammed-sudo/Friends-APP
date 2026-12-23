@@ -15,9 +15,7 @@ services:
         generateValue: true
       - key: DATABASE_URL
         sync: false
-      - key: RESEND_API_KEY
-        sync: false
-      - key: EMAIL_FROM
+      - key: FIREBASE_API_KEY
         sync: false
       - key: WEB_ORIGIN
         value: https://friends-app-self.vercel.app

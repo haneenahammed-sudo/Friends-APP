@@ -40,9 +40,7 @@ export default function FriendsAppWeb() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [email, setEmail] = useState('');
-  const [signupRequestId, setSignupRequestId] = useState('');
   const [resetSent, setResetSent] = useState(false);
-  const [otpCode, setOtpCode] = useState('');
   const [registerRole, setRegisterRole] = useState<'NORMAL' | 'CELEBRITY' | 'ORGANISATION'>('NORMAL');
   const [displayName, setDisplayName] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -127,35 +125,13 @@ export default function FriendsAppWeb() {
     }
   }
 
-  async function handleVerifyEmail(e: React.FormEvent) {
-    e.preventDefault();
-    setStatusMsg('');
-    try {
-      const res = await apiFetch<{ user: User }>('/auth/verify-email', {
-        method: 'POST', body: JSON.stringify({ email, code: otpCode, requestId: signupRequestId }),
-      });
-      setUser(res.user);
-      setPassword('');
-      setDefaultTabForRole(res.user.role);
-    } catch (err: any) { setStatusMsg(err.message); }
-  }
-
   async function handleReset(e: React.FormEvent) {
     e.preventDefault();
     setStatusMsg('');
     try {
-      if (!resetSent) {
-        await apiFetch('/auth/request-reset', { method: 'POST', body: JSON.stringify({ email }) });
-        setResetSent(true);
-        setStatusMsg('If the account exists, a code has been sent.');
-      } else {
-        await apiFetch('/auth/reset-password', {
-          method: 'POST', body: JSON.stringify({ email, code: otpCode, password }),
-        });
-        setPassword('');
-        setAuthMode('PASSWORD');
-        setStatusMsg('Password changed. Sign in again.');
-      }
+      await apiFetch('/auth/request-reset', { method: 'POST', body: JSON.stringify({ email }) });
+      setResetSent(true);
+      setStatusMsg('If the account exists, open the password reset link in your email.');
     } catch (err: any) { setStatusMsg(err.message); }
   }
 
@@ -163,15 +139,13 @@ export default function FriendsAppWeb() {
     e.preventDefault();
     setStatusMsg('');
     try {
-      const response = await apiFetch<{ requestId?: string }>('/auth/register', {
+      await apiFetch('/auth/register', {
         method: 'POST',
         body: JSON.stringify({ username, password, email, displayName, role: registerRole }),
       });
-      setSignupRequestId(response.requestId ?? '');
       setPassword('');
-      setOtpCode('');
       setAuthMode('VERIFY');
-      setStatusMsg('Enter the verification code sent to your email.');
+      setStatusMsg('Open the verification link in your email, then sign in.');
     } catch (err: any) { setStatusMsg(err.message); }
   }
 
@@ -319,33 +293,26 @@ export default function FriendsAppWeb() {
               >
                 Sign In
               </button>
-              <button type="button" onClick={() => { setAuthMode('RESET'); setResetSent(false); setOtpCode(''); setStatusMsg(''); }}
+              <button type="button" onClick={() => { setAuthMode('RESET'); setResetSent(false); setStatusMsg(''); }}
                 className="text-xs text-indigo-400">Forgot password?</button>
             </form>
           )}
 
-          {(authMode === 'VERIFY' || authMode === 'RESET') && (
-            <form onSubmit={authMode === 'VERIFY' ? handleVerifyEmail : handleReset} className="mt-5 space-y-3">
+          {authMode === 'VERIFY' && (
+            <div className="mt-5 space-y-3 text-sm text-slate-300">
+              <p>Check your email and open the verification link. Then return here to sign in.</p>
+              <button type="button" onClick={() => { setUsername(email); setAuthMode('PASSWORD'); setStatusMsg(''); }}
+                className="w-full rounded-lg bg-indigo-600 py-2.5 font-semibold text-white">Go to Sign In</button>
+            </div>
+          )}
+          {authMode === 'RESET' && (
+            <form onSubmit={handleReset} className="mt-5 space-y-3">
               <label className="block text-xs text-slate-400">Email
                 <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
               </label>
-              {(authMode === 'VERIFY' || resetSent) && (
-                <label className="block text-xs text-slate-400">Verification code
-                  <input required inputMode="numeric" autoComplete="one-time-code" value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)} placeholder="6-digit code"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
-                </label>
-              )}
-              {authMode === 'RESET' && resetSent && (
-                <label className="block text-xs text-slate-400">New password
-                  <input required type="password" minLength={12} autoComplete="new-password" value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
-                </label>
-              )}
               <button type="submit" className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white">
-                {authMode === 'VERIFY' ? 'Verify Email' : resetSent ? 'Reset Password' : 'Send Reset Code'}
+                {resetSent ? 'Send Another Reset Link' : 'Send Reset Link'}
               </button>
             </form>
           )}
