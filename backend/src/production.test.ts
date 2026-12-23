@@ -38,7 +38,7 @@ describe('Production safeguards', () => {
       });
       expect(verify.statusCode).toBe(503);
       const register = await app.inject({ method: 'POST', url: '/auth/register', payload: {} });
-      expect(register.statusCode).toBe(503);
+      expect(register.statusCode).toBe(400);
     } finally {
       await app.close();
     }

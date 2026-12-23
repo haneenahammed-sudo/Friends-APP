@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate, getAuthenticatedUser, requireRestriction, requireRole } from '../middleware/auth.js';
-import { store } from '../store/memoryStore.js';
+import { store } from '../store/platformStore.js';
 import type { AppEvent, TicketBooking } from '../types/index.js';
 
 function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
@@ -56,7 +56,7 @@ export async function eventsRoutes(app: FastifyInstance) {
     const lng = query.lng ? Number(query.lng) : undefined;
     const radiusKm = query.radiusKm ? Number(query.radiusKm) : 50;
 
-    let results = Array.from(store.events.values()).map((event) => {
+    let results = (await store.events.list()).map((event) => {
       const distanceKm =
         lat !== undefined && lng !== undefined && !Number.isNaN(lat) && !Number.isNaN(lng)
           ? Number(haversineKm(lat, lng, event.latitude, event.longitude).toFixed(2))
@@ -83,8 +83,8 @@ export async function eventsRoutes(app: FastifyInstance) {
     '/events',
     { preHandler: [authenticate, requireRole('ORGANISATION'), requireRestriction('can_create_events')] },
     async (request, reply) => {
-      const user = getAuthenticatedUser(request);
-      const org = store.organisations.get(user.id);
+      const user = await getAuthenticatedUser(request);
+      const org = await store.organisations.get(user.id);
       if (!org || org.verifiedStatus !== 'APPROVED') {
         return reply.code(403).send({
           error: 'Organisation account must be approved by Super Admin before listing events',
@@ -118,7 +118,7 @@ export async function eventsRoutes(app: FastifyInstance) {
         createdAt: new Date().toISOString(),
       };
 
-      store.events.set(newEvent.id, newEvent);
+      await store.events.put(newEvent.id, newEvent);
       return reply.code(201).send({ event: newEvent });
     }
   );
@@ -128,47 +128,35 @@ export async function eventsRoutes(app: FastifyInstance) {
     '/events/:eventId/book',
     { preHandler: [authenticate, requireRole('NORMAL'), requireRestriction('can_book_events')] },
     async (request, reply) => {
-      const user = getAuthenticatedUser(request);
+      const user = await getAuthenticatedUser(request);
       const { eventId } = request.params as { eventId: string };
-      const event = store.events.get(eventId);
-      if (!event) {
-        return reply.code(404).send({ error: 'Event not found' });
-      }
-
       const body = BookTicketSchema.safeParse(request.body);
-      if (!body.success) {
-        return reply.code(400).send({ error: body.error.flatten() });
-      }
+      if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
+      const result = await store.transaction(async (db) => {
+        const event = await db.events.get(eventId, true);
+        if (!event) return { error: 'Event not found', status: 404 } as const;
+        const tier = event.ticketTiers.find((t) => t.id === body.data.tierId);
+        if (!tier) return { error: 'Ticket tier not found', status: 404 } as const;
+        if (tier.remainingQuantity < body.data.quantity) return { error: 'Not enough tickets remaining', status: 409 } as const;
+        tier.remainingQuantity -= body.data.quantity;
+        const booking: TicketBooking = {
+          id: crypto.randomUUID(), eventId: event.id, tierId: tier.id, userId: user.id,
+          quantity: body.data.quantity, totalCents: tier.priceCents * body.data.quantity,
+          qrCodeHash: crypto.randomBytes(16).toString('hex'), createdAt: new Date().toISOString(),
+        };
+        await db.events.put(event.id, event);
+        await db.bookings.put(booking.id, booking);
+        return { booking, eventTitle: event.title, tierName: tier.name };
+      });
+      if ('error' in result) return reply.code(result.status!).send({ error: result.error });
 
-      const tier = event.ticketTiers.find((t) => t.id === body.data.tierId);
-      if (!tier) {
-        return reply.code(404).send({ error: 'Ticket tier not found' });
-      }
-
-      if (tier.remainingQuantity < body.data.quantity) {
-        return reply.code(409).send({ error: 'Not enough tickets remaining' });
-      }
-
-      tier.remainingQuantity -= body.data.quantity;
-      const booking: TicketBooking = {
-        id: crypto.randomUUID(),
-        eventId: event.id,
-        tierId: tier.id,
-        userId: user.id,
-        quantity: body.data.quantity,
-        totalCents: tier.priceCents * body.data.quantity,
-        qrCodeHash: crypto.randomBytes(16).toString('hex'),
-        createdAt: new Date().toISOString(),
-      };
-      store.bookings.set(booking.id, booking);
-
-      return reply.code(201).send({ booking, eventTitle: event.title, tierName: tier.name });
+      return reply.code(201).send(result);
     }
   );
 
   app.get('/events/my-bookings', { preHandler: [authenticate] }, async (request) => {
-    const user = getAuthenticatedUser(request);
-    const bookings = Array.from(store.bookings.values()).filter((b) => b.userId === user.id);
+    const user = await getAuthenticatedUser(request);
+    const bookings = (await store.bookings.list()).filter((b) => b.userId === user.id);
     return { bookings };
   });
 }

@@ -1,136 +1,84 @@
-import crypto from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate, getAuthenticatedUser, requireRole, sanitizeUser } from '../middleware/auth.js';
-import { store } from '../store/memoryStore.js';
+import { store, type PlatformStore } from '../store/platformStore.js';
 
-const UpdateStatusSchema = z.object({
-  status: z.enum(['ACTIVE', 'SUSPENDED', 'BANNED']),
-  reason: z.string().min(3).max(500),
+const statusSchema = z.object({
+  status: z.enum(['ACTIVE', 'SUSPENDED', 'BANNED']), reason: z.string().min(3).max(500),
+});
+const restrictionsSchema = z.object({
+  can_random_call: z.boolean().optional(), can_call_celebrities: z.boolean().optional(),
+  can_book_events: z.boolean().optional(), can_create_events: z.boolean().optional(),
+  can_upload_media: z.boolean().optional(), reason: z.string().min(3).max(500),
+});
+const verifySchema = z.object({
+  verifiedStatus: z.enum(['APPROVED', 'REJECTED']), reason: z.string().max(500).optional(),
 });
 
-const UpdateRestrictionsSchema = z.object({
-  can_random_call: z.boolean().optional(),
-  can_call_celebrities: z.boolean().optional(),
-  can_book_events: z.boolean().optional(),
-  can_create_events: z.boolean().optional(),
-  can_upload_media: z.boolean().optional(),
-  reason: z.string().min(3).max(500),
-});
-
-const VerifySchema = z.object({
-  verifiedStatus: z.enum(['APPROVED', 'REJECTED']),
-  reason: z.string().optional(),
-});
+async function audit(db: PlatformStore, adminId: string, targetUserId: string, action: string, details: Record<string, unknown>) {
+  const log = { id: randomUUID(), adminId, targetUserId, action, details, createdAt: new Date().toISOString() };
+  await db.auditLogs.put(log.id, log);
+}
 
 export async function adminRoutes(app: FastifyInstance) {
-  const adminGuard = [authenticate, requireRole('SUPER_ADMIN')];
-
-  // List all users on platform
-  app.get('/admin/users', { preHandler: adminGuard }, async () => {
-    return {
-      users: Array.from(store.users.values(), sanitizeUser),
-      celebrities: Array.from(store.celebrities.values()),
-      organisations: Array.from(store.organisations.values()),
-    };
-  });
-
-  // Block / Suspend / Reactivate any user
-  app.patch('/admin/users/:userId/status', { preHandler: adminGuard }, async (request, reply) => {
-    const admin = getAuthenticatedUser(request);
+  const guard = [authenticate, requireRole('SUPER_ADMIN')];
+  app.get('/admin/users', { preHandler: guard }, async () => ({
+    users: (await store.users.list()).map(sanitizeUser),
+    celebrities: await store.celebrities.list(),
+    organisations: await store.organisations.list(),
+  }));
+  app.patch('/admin/users/:userId/status', { preHandler: guard }, async (request, reply) => {
+    const admin = await getAuthenticatedUser(request);
     const { userId } = request.params as { userId: string };
-    const target = store.users.get(userId);
-    if (!target) return reply.code(404).send({ error: 'User not found' });
-
-    const body = UpdateStatusSchema.safeParse(request.body);
+    const body = statusSchema.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
-
-    target.status = body.data.status;
-    store.auditLogs.unshift({
-      id: crypto.randomUUID(),
-      adminId: admin.id,
-      targetUserId: target.id,
-      action: `STATUS_${body.data.status}`,
-      details: { reason: body.data.reason },
-      createdAt: new Date().toISOString(),
+    if (userId === admin.id && body.data.status !== 'ACTIVE') return reply.code(400).send({ error: 'Cannot disable your own account.' });
+    const target = await store.transaction(async (db) => {
+      const user = await db.users.get(userId, true);
+      if (!user) return;
+      user.status = body.data.status;
+      await db.users.put(user.id, user);
+      await audit(db, admin.id, user.id, 'STATUS_' + user.status, { reason: body.data.reason });
+      return user;
     });
-
-    return { user: sanitizeUser(target) };
+    return target ? { user: sanitizeUser(target) } : reply.code(404).send({ error: 'User not found' });
   });
-
-  // Apply granular feature restrictions
-  app.patch('/admin/users/:userId/restrictions', { preHandler: adminGuard }, async (request, reply) => {
-    const admin = getAuthenticatedUser(request);
+  app.patch('/admin/users/:userId/restrictions', { preHandler: guard }, async (request, reply) => {
+    const admin = await getAuthenticatedUser(request);
     const { userId } = request.params as { userId: string };
-    const target = store.users.get(userId);
-    if (!target) return reply.code(404).send({ error: 'User not found' });
-
-    const body = UpdateRestrictionsSchema.safeParse(request.body);
+    const body = restrictionsSchema.safeParse(request.body);
     if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
-
-    const { reason, ...flags } = body.data;
-    target.restrictions = { ...target.restrictions, ...flags };
-
-    store.auditLogs.unshift({
-      id: crypto.randomUUID(),
-      adminId: admin.id,
-      targetUserId: target.id,
-      action: 'UPDATE_RESTRICTIONS',
-      details: { flags, reason },
-      createdAt: new Date().toISOString(),
+    const target = await store.transaction(async (db) => {
+      const user = await db.users.get(userId, true);
+      if (!user) return;
+      const { reason, ...flags } = body.data;
+      user.restrictions = { ...user.restrictions, ...flags };
+      await db.users.put(user.id, user);
+      await audit(db, admin.id, user.id, 'UPDATE_RESTRICTIONS', { flags, reason });
+      return user;
     });
-
-    return { user: sanitizeUser(target) };
+    return target ? { user: sanitizeUser(target) } : reply.code(404).send({ error: 'User not found' });
   });
-
-  // Approve / Reject Celebrity account
-  app.patch('/admin/celebrities/:userId/verify', { preHandler: adminGuard }, async (request, reply) => {
-    const admin = getAuthenticatedUser(request);
-    const { userId } = request.params as { userId: string };
-    const celeb = store.celebrities.get(userId);
-    if (!celeb) return reply.code(404).send({ error: 'Celebrity not found' });
-
-    const body = VerifySchema.safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
-
-    celeb.verifiedStatus = body.data.verifiedStatus;
-    store.auditLogs.unshift({
-      id: crypto.randomUUID(),
-      adminId: admin.id,
-      targetUserId: userId,
-      action: `CELEBRITY_${body.data.verifiedStatus}`,
-      details: { reason: body.data.reason ?? '' },
-      createdAt: new Date().toISOString(),
+  for (const kind of ['celebrities', 'organisations'] as const) {
+    app.patch('/admin/' + kind + '/:userId/verify', { preHandler: guard }, async (request, reply) => {
+      const admin = await getAuthenticatedUser(request);
+      const { userId } = request.params as { userId: string };
+      const body = verifySchema.safeParse(request.body);
+      if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
+      const updated = await store.transaction(async (db) => {
+        const profile = await db[kind].get(userId, true);
+        if (!profile) return;
+        profile.verifiedStatus = body.data.verifiedStatus;
+        if (kind === 'celebrities') await db.celebrities.put(userId, profile as Awaited<ReturnType<typeof db.celebrities.get>> & {});
+        else await db.organisations.put(userId, profile as Awaited<ReturnType<typeof db.organisations.get>> & {});
+        await audit(db, admin.id, userId, kind.toUpperCase() + '_' + profile.verifiedStatus, { reason: body.data.reason ?? '' });
+        return profile;
+      });
+      return updated ? { [kind === 'celebrities' ? 'celebrity' : 'organisation']: updated } : reply.code(404).send({ error: 'Profile not found' });
     });
-
-    return { celebrity: celeb };
-  });
-
-  // Approve / Reject Organisation account
-  app.patch('/admin/organisations/:userId/verify', { preHandler: adminGuard }, async (request, reply) => {
-    const admin = getAuthenticatedUser(request);
-    const { userId } = request.params as { userId: string };
-    const org = store.organisations.get(userId);
-    if (!org) return reply.code(404).send({ error: 'Organisation not found' });
-
-    const body = VerifySchema.safeParse(request.body);
-    if (!body.success) return reply.code(400).send({ error: body.error.flatten() });
-
-    org.verifiedStatus = body.data.verifiedStatus;
-    store.auditLogs.unshift({
-      id: crypto.randomUUID(),
-      adminId: admin.id,
-      targetUserId: userId,
-      action: `ORGANISATION_${body.data.verifiedStatus}`,
-      details: { reason: body.data.reason ?? '' },
-      createdAt: new Date().toISOString(),
-    });
-
-    return { organisation: org };
-  });
-
-  // Audit logs
-  app.get('/admin/audit-logs', { preHandler: adminGuard }, async () => {
-    return { logs: store.auditLogs };
-  });
+  }
+  app.get('/admin/audit-logs', { preHandler: guard }, async () => ({
+    logs: (await store.auditLogs.list()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+  }));
 }

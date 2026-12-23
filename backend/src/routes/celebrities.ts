@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate, getAuthenticatedUser, requireRestriction, requireRole } from '../middleware/auth.js';
-import { store } from '../store/memoryStore.js';
+import { store } from '../store/platformStore.js';
 import type { CallSession, CelebrityMedia } from '../types/index.js';
 
 const UploadMediaSchema = z.object({
@@ -19,9 +19,9 @@ const CelebrityCallSchema = z.object({
 export async function celebrityRoutes(app: FastifyInstance) {
   // List verified celebrities & their media
   app.get('/celebrities', { preHandler: [authenticate] }, async () => {
-    const celebrities = Array.from(store.celebrities.values()).map((celeb) => ({
-      ...celeb,
-      media: store.celebrityMedia.get(celeb.userId) ?? [],
+    const media = await store.celebrityMedia.list();
+    const celebrities = (await store.celebrities.list()).filter((c) => c.verifiedStatus === 'APPROVED').map((celeb) => ({
+      ...celeb, media: media.filter((item) => item.celebrityId === celeb.userId),
     }));
     return { celebrities };
   });
@@ -31,7 +31,7 @@ export async function celebrityRoutes(app: FastifyInstance) {
     '/celebrities/media',
     { preHandler: [authenticate, requireRole('CELEBRITY'), requireRestriction('can_upload_media')] },
     async (request, reply) => {
-      const user = getAuthenticatedUser(request);
+      const user = await getAuthenticatedUser(request);
       const body = UploadMediaSchema.safeParse(request.body);
       if (!body.success) {
         return reply.code(400).send({ error: body.error.flatten() });
@@ -47,9 +47,7 @@ export async function celebrityRoutes(app: FastifyInstance) {
         createdAt: new Date().toISOString(),
       };
 
-      const existing = store.celebrityMedia.get(user.id) ?? [];
-      existing.unshift(mediaItem);
-      store.celebrityMedia.set(user.id, existing);
+      await store.celebrityMedia.put(mediaItem.id, mediaItem);
 
       return reply.code(201).send({ media: mediaItem });
     }
@@ -60,13 +58,14 @@ export async function celebrityRoutes(app: FastifyInstance) {
     '/celebrities/availability',
     { preHandler: [authenticate, requireRole('CELEBRITY')] },
     async (request, reply) => {
-      const user = getAuthenticatedUser(request);
-      const celeb = store.celebrities.get(user.id);
+      const user = await getAuthenticatedUser(request);
+      const celeb = await store.celebrities.get(user.id);
       if (!celeb) {
         return reply.code(404).send({ error: 'Celebrity profile not found' });
       }
       const { isAvailableForCalls } = request.body as { isAvailableForCalls: boolean };
       celeb.isAvailableForCalls = Boolean(isAvailableForCalls);
+      await store.celebrities.put(user.id, celeb);
       return { celebrity: celeb };
     }
   );
@@ -76,7 +75,7 @@ export async function celebrityRoutes(app: FastifyInstance) {
     '/celebrities/:celebrityId/call',
     { preHandler: [authenticate, requireRole('NORMAL'), requireRestriction('can_call_celebrities')] },
     async (request, reply) => {
-      const user = getAuthenticatedUser(request);
+      const user = await getAuthenticatedUser(request);
       if (!user.isPremium) {
         return reply.code(402).send({
           error: 'Premium subscription required to audio or video call celebrities',
@@ -85,7 +84,7 @@ export async function celebrityRoutes(app: FastifyInstance) {
       }
 
       const { celebrityId } = request.params as { celebrityId: string };
-      const celeb = store.celebrities.get(celebrityId);
+      const celeb = await store.celebrities.get(celebrityId);
       if (!celeb) {
         return reply.code(404).send({ error: 'Celebrity not found' });
       }
@@ -107,7 +106,7 @@ export async function celebrityRoutes(app: FastifyInstance) {
         calleeId: celebrityId,
         startedAt: new Date().toISOString(),
       };
-      store.callSessions.set(session.id, session);
+      await store.callSessions.put(session.id, session);
 
       return {
         session,

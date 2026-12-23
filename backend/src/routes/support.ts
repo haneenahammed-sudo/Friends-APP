@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { authenticate, getAuthenticatedUser, requireRole } from '../middleware/auth.js';
-import { store } from '../store/memoryStore.js';
+import { store } from '../store/platformStore.js';
 import type { SupportMessage, SupportTicket } from '../types/index.js';
 
 const CreateSupportTicketSchema = z.object({
@@ -21,7 +21,7 @@ export async function supportRoutes(app: FastifyInstance) {
     '/support/tickets',
     { preHandler: [authenticate, requireRole('NORMAL', 'CELEBRITY', 'ORGANISATION')] },
     async (request, reply) => {
-      const user = getAuthenticatedUser(request);
+      const user = await getAuthenticatedUser(request);
       const body = CreateSupportTicketSchema.safeParse(request.body);
       if (!body.success) {
         return reply.code(400).send({ error: body.error.flatten() });
@@ -38,8 +38,6 @@ export async function supportRoutes(app: FastifyInstance) {
         roomName,
         createdAt: new Date().toISOString(),
       };
-      store.supportTickets.set(ticket.id, ticket);
-
       const messages: SupportMessage[] = [];
       if (body.data.initialMessage) {
         messages.push({
@@ -50,7 +48,10 @@ export async function supportRoutes(app: FastifyInstance) {
           createdAt: new Date().toISOString(),
         });
       }
-      store.supportMessages.set(ticket.id, messages);
+      await store.transaction(async (db) => {
+        await db.supportTickets.put(ticket.id, ticket);
+        for (const message of messages) await db.supportMessages.put(message.id, message);
+      });
 
       return reply.code(201).send({
         ticket,
@@ -61,8 +62,8 @@ export async function supportRoutes(app: FastifyInstance) {
 
   // View tickets (requesters see their own; Customer Care & Super Admin see all)
   app.get('/support/tickets', { preHandler: [authenticate] }, async (request) => {
-    const user = getAuthenticatedUser(request);
-    const allTickets = Array.from(store.supportTickets.values());
+    const user = await getAuthenticatedUser(request);
+    const allTickets = await store.supportTickets.list();
     const tickets =
       user.role === 'CUSTOMER_CARE' || user.role === 'SUPER_ADMIN'
         ? allTickets
@@ -73,9 +74,9 @@ export async function supportRoutes(app: FastifyInstance) {
 
   // Get messages in a ticket
   app.get('/support/tickets/:ticketId/messages', { preHandler: [authenticate] }, async (request, reply) => {
-    const user = getAuthenticatedUser(request);
+    const user = await getAuthenticatedUser(request);
     const { ticketId } = request.params as { ticketId: string };
-    const ticket = store.supportTickets.get(ticketId);
+    const ticket = await store.supportTickets.get(ticketId);
     if (!ticket) return reply.code(404).send({ error: 'Ticket not found' });
 
     if (
@@ -88,15 +89,15 @@ export async function supportRoutes(app: FastifyInstance) {
 
     return {
       ticket,
-      messages: store.supportMessages.get(ticketId) ?? [],
+      messages: (await store.supportMessages.list()).filter((m) => m.ticketId === ticketId),
     };
   });
 
   // Send a text message on a support ticket
   app.post('/support/tickets/:ticketId/messages', { preHandler: [authenticate] }, async (request, reply) => {
-    const user = getAuthenticatedUser(request);
+    const user = await getAuthenticatedUser(request);
     const { ticketId } = request.params as { ticketId: string };
-    const ticket = store.supportTickets.get(ticketId);
+    const ticket = await store.supportTickets.get(ticketId);
     if (!ticket) return reply.code(404).send({ error: 'Ticket not found' });
 
     if (
@@ -117,13 +118,12 @@ export async function supportRoutes(app: FastifyInstance) {
       message: body.data.message,
       createdAt: new Date().toISOString(),
     };
-    const existing = store.supportMessages.get(ticketId) ?? [];
-    existing.push(msg);
-    store.supportMessages.set(ticketId, existing);
+    await store.supportMessages.put(msg.id, msg);
 
     if (user.role === 'CUSTOMER_CARE' && ticket.status === 'OPEN') {
       ticket.status = 'IN_PROGRESS';
       ticket.agentId = user.id;
+      await store.supportTickets.put(ticket.id, ticket);
     }
 
     return reply.code(201).send({ message: msg });
@@ -135,9 +135,10 @@ export async function supportRoutes(app: FastifyInstance) {
     { preHandler: [authenticate, requireRole('CUSTOMER_CARE', 'SUPER_ADMIN')] },
     async (request, reply) => {
       const { ticketId } = request.params as { ticketId: string };
-      const ticket = store.supportTickets.get(ticketId);
+      const ticket = await store.supportTickets.get(ticketId);
       if (!ticket) return reply.code(404).send({ error: 'Ticket not found' });
       ticket.status = 'RESOLVED';
+      await store.supportTickets.put(ticket.id, ticket);
       return { ticket };
     }
   );

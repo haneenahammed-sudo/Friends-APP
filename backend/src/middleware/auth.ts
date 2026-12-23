@@ -1,13 +1,13 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { store } from '../store/memoryStore.js';
+import { store } from '../store/platformStore.js';
 import type { User, UserRestrictions, UserRole } from '../types/index.js';
 
 export const SESSION_COOKIE_NAME = 'friends_session';
 
 declare module '@fastify/jwt' {
   interface FastifyJWT {
-    payload: { userId: string; role: UserRole };
-    user: { userId: string; role: UserRole };
+    payload: { userId: string; role: UserRole; sessionId?: string };
+    user: { userId: string; role: UserRole; sessionId?: string };
   }
 }
 
@@ -27,6 +27,8 @@ export function sanitizeUser(user: User): Omit<User, 'passwordHash'> {
   return {
     id: user.id,
     phoneNumber: user.phoneNumber,
+    email: user.email,
+    emailVerifiedAt: user.emailVerifiedAt,
     username: user.username,
     displayName: user.displayName,
     role: user.role,
@@ -52,7 +54,11 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
       request.user = decoded;
     }
 
-    const user = store.users.get(request.user.userId);
+    const session = request.user.sessionId ? await store.sessions.get(request.user.sessionId) : undefined;
+    if (!session || session.userId !== request.user.userId || Date.parse(session.expiresAt) <= Date.now()) {
+      return reply.code(401).send({ error: 'Session expired' });
+    }
+    const user = await store.users.get(request.user.userId);
     if (!user) {
       const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
       reply.header(
@@ -73,7 +79,7 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
 
 export function requireRole(...roles: UserRole[]) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
-    const user = store.users.get(request.user.userId);
+    const user = await store.users.get(request.user.userId);
     if (!user || !roles.includes(user.role)) {
       return reply.code(403).send({ error: 'Insufficient role permissions' });
     }
@@ -82,7 +88,7 @@ export function requireRole(...roles: UserRole[]) {
 
 export function requireRestriction(flag: keyof UserRestrictions) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
-    const user = store.users.get(request.user.userId);
+    const user = await store.users.get(request.user.userId);
     if (!user || !user.restrictions[flag]) {
       return reply.code(403).send({
         error: `Action restricted by platform administrator (${flag})`,
@@ -91,8 +97,8 @@ export function requireRestriction(flag: keyof UserRestrictions) {
   };
 }
 
-export function getAuthenticatedUser(request: FastifyRequest): User {
-  const user = store.users.get(request.user.userId);
+export async function getAuthenticatedUser(request: FastifyRequest): Promise<User> {
+  const user = await store.users.get(request.user.userId);
   if (!user) throw new Error('Authenticated user missing from store');
   return user;
 }

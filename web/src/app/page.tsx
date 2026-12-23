@@ -36,12 +36,13 @@ export default function FriendsAppWeb() {
   const [user, setUser] = useState<User | null>(null);
 
   // Auth form states
-  const [authMode, setAuthMode] = useState<'PASSWORD' | 'OTP' | 'REGISTER'>('PASSWORD');
+  const [authMode, setAuthMode] = useState<'PASSWORD' | 'REGISTER' | 'VERIFY' | 'RESET'>('PASSWORD');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [phoneNumber, setPhoneNumber] = useState('');
+  const [email, setEmail] = useState('');
+  const [signupRequestId, setSignupRequestId] = useState('');
+  const [resetSent, setResetSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
-  const [otpSent, setOtpSent] = useState(false);
   const [registerRole, setRegisterRole] = useState<'NORMAL' | 'CELEBRITY' | 'ORGANISATION'>('NORMAL');
   const [displayName, setDisplayName] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
@@ -126,59 +127,52 @@ export default function FriendsAppWeb() {
     }
   }
 
-  async function handleRequestOtp() {
-    setStatusMsg('');
-    try {
-      const res = await apiFetch<{ devOtp?: string }>('/auth/request-otp', {
-        method: 'POST',
-        body: JSON.stringify({ phoneNumber }),
-      });
-      setOtpSent(true);
-      setStatusMsg(`OTP sent! ${res.devOtp ? `(Dev OTP: ${res.devOtp})` : ''}`);
-    } catch (err: any) {
-      setStatusMsg(err.message);
-    }
-  }
-
-  async function handleVerifyOtp(e: React.FormEvent) {
+  async function handleVerifyEmail(e: React.FormEvent) {
     e.preventDefault();
     setStatusMsg('');
     try {
-      const res = await apiFetch<{ user: User }>('/auth/verify-otp', {
-        method: 'POST',
-        body: JSON.stringify({
-          phoneNumber,
-          otpCode,
-          role: registerRole,
-          displayName: displayName || undefined,
-        }),
+      const res = await apiFetch<{ user: User }>('/auth/verify-email', {
+        method: 'POST', body: JSON.stringify({ email, code: otpCode, requestId: signupRequestId }),
       });
       setUser(res.user);
+      setPassword('');
       setDefaultTabForRole(res.user.role);
-    } catch (err: any) {
-      setStatusMsg(err.message);
-    }
+    } catch (err: any) { setStatusMsg(err.message); }
+  }
+
+  async function handleReset(e: React.FormEvent) {
+    e.preventDefault();
+    setStatusMsg('');
+    try {
+      if (!resetSent) {
+        await apiFetch('/auth/request-reset', { method: 'POST', body: JSON.stringify({ email }) });
+        setResetSent(true);
+        setStatusMsg('If the account exists, a code has been sent.');
+      } else {
+        await apiFetch('/auth/reset-password', {
+          method: 'POST', body: JSON.stringify({ email, code: otpCode, password }),
+        });
+        setPassword('');
+        setAuthMode('PASSWORD');
+        setStatusMsg('Password changed. Sign in again.');
+      }
+    } catch (err: any) { setStatusMsg(err.message); }
   }
 
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setStatusMsg('');
     try {
-      const res = await apiFetch<{ user: User }>('/auth/register', {
+      const response = await apiFetch<{ requestId?: string }>('/auth/register', {
         method: 'POST',
-        body: JSON.stringify({
-          username,
-          password,
-          phoneNumber,
-          displayName,
-          role: registerRole,
-        }),
+        body: JSON.stringify({ username, password, email, displayName, role: registerRole }),
       });
-      setUser(res.user);
-      setDefaultTabForRole(res.user.role);
-    } catch (err: any) {
-      setStatusMsg(err.message);
-    }
+      setSignupRequestId(response.requestId ?? '');
+      setPassword('');
+      setOtpCode('');
+      setAuthMode('VERIFY');
+      setStatusMsg('Enter the verification code sent to your email.');
+    } catch (err: any) { setStatusMsg(err.message); }
   }
 
   async function handleSignOut() {
@@ -289,39 +283,22 @@ export default function FriendsAppWeb() {
             Secure session login — sign in with your account credentials
           </p>
 
-          <div className="mt-5 grid grid-cols-3 gap-1 rounded-lg bg-slate-950 p-1 text-xs">
-            <button
-              type="button"
-              onClick={() => { setAuthMode('PASSWORD'); setStatusMsg(''); }}
-              className={`rounded-md py-2 font-medium ${authMode === 'PASSWORD' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
-            >
-              Username
-            </button>
-            <button
-              type="button"
-              onClick={() => { setAuthMode('OTP'); setStatusMsg(''); }}
-              className={`rounded-md py-2 font-medium ${authMode === 'OTP' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
-            >
-              Mobile + OTP
-            </button>
-            <button
-              type="button"
-              onClick={() => { setAuthMode('REGISTER'); setStatusMsg(''); }}
-              className={`rounded-md py-2 font-medium ${authMode === 'REGISTER' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}
-            >
-              Register
-            </button>
+          <div className="mt-5 grid grid-cols-2 gap-1 rounded-lg bg-slate-950 p-1 text-xs">
+            <button type="button" onClick={() => { setAuthMode('PASSWORD'); setStatusMsg(''); }}
+              className={`rounded-md py-2 font-medium ${authMode === 'PASSWORD' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}>Sign In</button>
+            <button type="button" onClick={() => { setAuthMode('REGISTER'); setStatusMsg(''); }}
+              className={`rounded-md py-2 font-medium ${authMode === 'REGISTER' ? 'bg-indigo-600 text-white' : 'text-slate-400'}`}>Register</button>
           </div>
 
           {authMode === 'PASSWORD' && (
             <form onSubmit={handlePasswordLogin} className="mt-5 space-y-4">
               <div>
-                <label className="block text-xs text-slate-400">Username</label>
+                <label className="block text-xs text-slate-400">Username or email</label>
                 <input
                   required
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  placeholder="Enter username"
+                  placeholder="Enter username or email"
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 />
               </div>
@@ -342,49 +319,34 @@ export default function FriendsAppWeb() {
               >
                 Sign In
               </button>
+              <button type="button" onClick={() => { setAuthMode('RESET'); setResetSent(false); setOtpCode(''); setStatusMsg(''); }}
+                className="text-xs text-indigo-400">Forgot password?</button>
             </form>
           )}
 
-          {authMode === 'OTP' && (
-            <form onSubmit={handleVerifyOtp} className="mt-5 space-y-4">
-              <div>
-                <label className="block text-xs text-slate-400">Mobile Number</label>
-                <input
-                  required
-                  value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="+15550000001"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
-              </div>
-              {otpSent && (
-                <div>
-                  <label className="block text-xs text-slate-400">6-Digit OTP</label>
-                  <input
-                    required
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value)}
-                    placeholder="Enter OTP"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  />
-                </div>
+          {(authMode === 'VERIFY' || authMode === 'RESET') && (
+            <form onSubmit={authMode === 'VERIFY' ? handleVerifyEmail : handleReset} className="mt-5 space-y-3">
+              <label className="block text-xs text-slate-400">Email
+                <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+              </label>
+              {(authMode === 'VERIFY' || resetSent) && (
+                <label className="block text-xs text-slate-400">Verification code
+                  <input required inputMode="numeric" autoComplete="one-time-code" value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value)} placeholder="6-digit code"
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+                </label>
               )}
-              <div className="flex gap-3">
-                <button
-                  type="button"
-                  onClick={handleRequestOtp}
-                  className="flex-1 rounded-lg bg-slate-800 py-2.5 text-sm font-medium text-white hover:bg-slate-700"
-                >
-                  Send OTP
-                </button>
-                <button
-                  type="submit"
-                  disabled={!otpSent}
-                  className="flex-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
-                >
-                  Verify & Login
-                </button>
-              </div>
+              {authMode === 'RESET' && resetSent && (
+                <label className="block text-xs text-slate-400">New password
+                  <input required type="password" minLength={12} autoComplete="new-password" value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
+                </label>
+              )}
+              <button type="submit" className="w-full rounded-lg bg-indigo-600 py-2.5 text-sm font-semibold text-white">
+                {authMode === 'VERIFY' ? 'Verify Email' : resetSent ? 'Reset Password' : 'Send Reset Code'}
+              </button>
             </form>
           )}
 
@@ -423,14 +385,10 @@ export default function FriendsAppWeb() {
                 />
               </div>
               <div>
-                <label className="block text-xs text-slate-400">Mobile Number</label>
-                <input
-                  required
-                  value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="+15551234567"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
+                <label className="block text-xs text-slate-400">Email</label>
+                <input required type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white" />
               </div>
               <div>
                 <label className="block text-xs text-slate-400">Password</label>
@@ -439,7 +397,9 @@ export default function FriendsAppWeb() {
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
+                  minLength={12}
+                  autoComplete="new-password"
+                  placeholder="Minimum 12 characters"
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 />
               </div>
