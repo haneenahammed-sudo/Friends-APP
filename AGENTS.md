@@ -36,4 +36,8 @@ Recent commits use short, imperative summaries such as `Fix Sign Out empty POST 
 
 ## Security & Deployment
 
-Keep secrets in environment variables and out of Git. The current store is in memory, so data may reset on restart. After authorized web releases, verify the public site at `https://friends-app-self.vercel.app` and the backend `/health` endpoint.
+Keep secrets in environment variables and out of Git. Production uses PostgreSQL. Matchmaking still uses temporary in-memory state. After authorized web releases, verify the public site at `https://friends-app-self.vercel.app` and the backend `/health` endpoint.
+
+## Resuming Work
+
+Read `PROJECT-STATUS.md` when the user asks to resume. The user requires free services, web-first functionality, and approval of the next implementation plan. Leave mobile and visual redesign on hold unless requested.
